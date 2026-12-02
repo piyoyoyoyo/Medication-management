@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>服薬記録カレンダー</title>
+    <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+    <script src="./config.js"></script>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        color: #242424;
+        background: #f5f6fa;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; padding: 20px 14px 36px; }
+      main { width: min(100%, 560px); margin: 0 auto; }
+      h1 { margin: 0; font-size: 1.35rem; }
+      .card {
+        margin-top: 16px;
+        padding: 18px;
+        background: #fff;
+        border: 1px solid #e6e8ef;
+        border-radius: 16px;
+        box-shadow: 0 2px 8px #202a4410;
+      }
+      .summary { display: flex; align-items: baseline; gap: 8px; }
+      .summary strong { font-size: 2rem; color: #6654c7; }
+      .month-nav { display: flex; align-items: center; justify-content: space-between; }
+      .month-nav h2 { margin: 0; font-size: 1.1rem; }
+      button {
+        min-height: 42px;
+        padding: 8px 14px;
+        border: 1px solid #d5d8e2;
+        border-radius: 10px;
+        background: #fff;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:disabled { opacity: .45; cursor: default; }
+      .calendar { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; margin-top: 14px; }
+      .weekday { padding: 5px 0; text-align: center; color: #686d7c; font-size: .78rem; }
+      .day {
+        display: flex;
+        min-height: 54px;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 3px;
+        padding: 5px 1px;
+        border: 1px solid transparent;
+        background: transparent;
+        font-size: .86rem;
+      }
+      .day.selected { border-color: #6654c7; background: #f0edff; }
+      .day.today .day-number { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+      .day.future { color: #a7a9b1; }
+      .status { min-height: 1em; font-size: .72rem; }
+      .status.taken { color: #23804a; }
+      .status.not-taken { color: #c34a4a; }
+      .form-title { margin: 0 0 12px; font-size: 1rem; }
+      .choices { display: flex; gap: 10px; flex-wrap: wrap; }
+      .choice {
+        display: flex;
+        min-height: 44px;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border: 1px solid #d5d8e2;
+        border-radius: 10px;
+      }
+      .actions { display: flex; gap: 8px; margin-top: 14px; }
+      .primary { border-color: #6654c7; background: #6654c7; color: white; }
+      .hint, #message { color: #686d7c; font-size: .88rem; line-height: 1.5; }
+      #message { min-height: 1.5em; margin: 12px 2px 0; }
+      #message.error { color: #b42318; }
+      .setup-id { overflow-wrap: anywhere; padding: 10px; background: #f5f6fa; border-radius: 8px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header><h1>服薬カレンダー</h1></header>
+      <p id="message" role="status" aria-live="polite">LINEに接続しています…</p>
+      <section id="setup" class="card" hidden>
+        <h2 class="form-title">初回設定</h2>
+        <p>このアカウントのLINEユーザーIDを、Apps Scriptのスクリプトプロパティ <code>ALLOWED_LINE_USER_ID</code> に登録してください。</p>
+        <p id="setup-id" class="setup-id"></p>
+        <p class="hint">ユーザーIDはこの画面を開いたLINEアカウントのものです。登録後、画面を再読み込みしてください。</p>
+      </section>
+      <div id="app" hidden>
+        <section class="card">
+          <div class="summary"><strong id="medication-days">0</strong><span>日目（服薬日数）</span></div>
+          <p class="hint">服薬開始日を1日目として今日までの日数です。服薬しない日が4日連続すると0日に戻り、次に服薬した日から数え直します。</p>
+        </section>
+        <section class="card">
+          <div class="month-nav">
+            <button id="previous-month" type="button" aria-label="前の月">‹</button>
+            <h2 id="month-label"></h2>
+            <button id="next-month" type="button" aria-label="次の月">›</button>
+          </div>
+          <div id="calendar" class="calendar" aria-label="服薬カレンダー"></div>
+          <p class="hint">✓ 服薬　× 服薬なし　· 未記録</p>
+        </section>
+        <section class="card">
+          <h2 id="selected-date" class="form-title">日付を選択してください</h2>
+          <div class="choices" role="radiogroup" aria-label="服薬状況">
+            <label class="choice"><input type="radio" name="taken" value="true">服薬した</label>
+            <label class="choice"><input type="radio" name="taken" value="false">服薬しなかった</label>
+            <label class="choice"><input type="radio" name="taken" value="null">未記録に戻す</label>
+          </div>
+          <div class="actions">
+            <button id="save" class="primary" type="button">保存</button>
+          </div>
+        </section>
+      </div>
+    </main>
+    <script>
+      const APP_CONFIG = window.APP_CONFIG || {};
+      const GAS_BRIDGE_ORIGINS = new Set([
+        'https://script.google.com',
+        'https://script.googleusercontent.com'
+      ]);
+      const weekdays = ['日', '月', '火', '水', '木', '金', '土'];
+      let state = null;
+      let selectedDate = '';
+      let displayedMonth = null;
+      let isSaving = false;
+      let bridgeFrame = null;
+      let bridgeWindow = null;
+      let bridgeReadyPromise = null;
+      let resolveBridgeReady = null;
+      let rejectBridgeReady = null;
+      let bridgeOrigin = '';
+      let bridgeNonce = '';
+      let bridgeSequence = 0;
+      const bridgeRequests = new Map();
+
+      function showMessage(text, isError) {
+        const message = document.getElementById('message');
+        message.textContent = text;
+        message.classList.toggle('error', Boolean(isError));
+      }
+
+      function callServer(method, ...args) {
+        return initializeBridge().then(function () {
+          return new Promise(function (resolve, reject) {
+            const requestId = String(Date.now()) + '-' + (++bridgeSequence);
+            const timeout = setTimeout(function () {
+              bridgeRequests.delete(requestId);
+              reject(new Error('Apps Scriptから応答がありません。Apps Scriptの「実行数」で処理状態を確認してください。'));
+            }, 30000);
+            bridgeRequests.set(requestId, {
+              resolve: resolve,
+              reject: reject,
+              timeout: timeout
+            });
+            bridgeWindow.postMessage({
+              type: 'request',
+              nonce: bridgeNonce,
+              requestId: requestId,
+              method: method,
+              args: args
+            }, bridgeOrigin);
+          });
+        });
+      }
+
+      function handleBridgeMessage(event) {
+        if (!bridgeFrame || !GAS_BRIDGE_ORIGINS.has(event.origin)) {
+          return;
+        }
+
+        const message = event.data;
+        if (!message || typeof message !== 'object' || message.nonce !== bridgeNonce) {
+          return;
+        }
+        if (message.type === 'ready') {
+          bridgeOrigin = event.origin;
+          bridgeWindow = event.source;
+          if (resolveBridgeReady) {
+            resolveBridgeReady();
+            resolveBridgeReady = null;
+            rejectBridgeReady = null;
+          }
+          return;
+        }
+        if (message.type !== 'response' || event.source !== bridgeWindow
+            || typeof message.requestId !== 'string') {
+          return;
+        }
+
+        const request = bridgeRequests.get(message.requestId);
+        if (!request) {
+          return;
+        }
+        clearTimeout(request.timeout);
+        bridgeRequests.delete(message.requestId);
+        if (message.error) {
+          request.reject(new Error(message.error));
+        } else {
+          request.resolve(message.result);
+        }
+      }
+
+      function initializeBridge() {
+        if (bridgeReadyPromise) {
+          return bridgeReadyPromise;
+        }
+
+        if (!APP_CONFIG.gasWebAppUrl || APP_CONFIG.gasWebAppUrl.includes('YOUR_DEPLOYMENT_ID')) {
+          return Promise.reject(new Error('config.js にGASのWebアプリURLを設定してください。'));
+        }
+
+        let bridgeUrl;
+        try {
+          bridgeUrl = new URL(APP_CONFIG.gasWebAppUrl);
+        } catch (error) {
+          return Promise.reject(new Error('config.js のGAS WebアプリURLが不正です。'));
+        }
+        if (bridgeUrl.protocol !== 'https:' || bridgeUrl.hostname !== 'script.google.com'
+            || !bridgeUrl.pathname.endsWith('/exec')) {
+          return Promise.reject(new Error('GAS WebアプリURLには https://script.google.com/.../exec を設定してください。'));
+        }
+
+        bridgeUrl.searchParams.set('bridge', '1');
+        const nonceValues = new Uint32Array(4);
+        window.crypto.getRandomValues(nonceValues);
+        bridgeNonce = Array.from(nonceValues).map(function (value) {
+          return value.toString(16);
+        }).join('-');
+        bridgeUrl.searchParams.set('nonce', bridgeNonce);
+        bridgeFrame = document.createElement('iframe');
+        bridgeFrame.title = '服薬記録バックエンド接続';
+        bridgeFrame.setAttribute('aria-hidden', 'true');
+        bridgeFrame.style.display = 'none';
+        window.addEventListener('message', handleBridgeMessage);
+
+        bridgeReadyPromise = new Promise(function (resolve, reject) {
+          const timeout = setTimeout(function () {
+            rejectBridgeReady = null;
+            resolveBridgeReady = null;
+            reject(new Error('Apps Scriptブリッジが起動しません。FRONTEND_ORIGINとGASのデプロイ設定を確認してください。'));
+          }, 30000);
+          resolveBridgeReady = function () {
+            clearTimeout(timeout);
+            resolve();
+          };
+          rejectBridgeReady = function (error) {
+            clearTimeout(timeout);
+            reject(error);
+          };
+          bridgeFrame.addEventListener('error', function () {
+            if (rejectBridgeReady) {
+              rejectBridgeReady(new Error('Apps Scriptブリッジを読み込めません。GASのURLと公開設定を確認してください。'));
+              rejectBridgeReady = null;
+              resolveBridgeReady = null;
+            }
+          });
+          bridgeFrame.src = bridgeUrl.toString();
+          document.body.appendChild(bridgeFrame);
+        });
+        return bridgeReadyPromise;
+      }
+
+      function withTimeout(promise, message) {
+        return new Promise(function (resolve, reject) {
+          const timeout = setTimeout(function () {
+            reject(new Error(message));
+          }, 30000);
+          Promise.resolve(promise).then(function (result) {
+            clearTimeout(timeout);
+            resolve(result);
+          }, function (error) {
+            clearTimeout(timeout);
+            reject(error);
+          });
+        });
+      }
+
+      async function getIdToken() {
+        const idToken = liff.getIDToken();
+        if (!idToken) {
+          throw new Error('LINEログイン情報を取得できません。LIFFを開き直してください。');
+        }
+        return idToken;
+      }
+
+      async function start() {
+        if (!APP_CONFIG.liffId || APP_CONFIG.liffId === 'YOUR_LIFF_ID') {
+          throw new Error('config.js にLIFF IDを設定してください。');
+        }
+        if (!window.liff) {
+          throw new Error('LIFF SDKを読み込めません。通信環境を確認して画面を開き直してください。');
+        }
+        showMessage('LIFFを初期化しています…', false);
+        await withTimeout(
+          liff.init({ liffId: APP_CONFIG.liffId }),
+          'LIFFの初期化がタイムアウトしました。LIFF IDとLIFF設定を確認してください。'
+        );
+        showMessage('LINEログイン状態を確認しています…', false);
+        if (!liff.isLoggedIn()) {
+          showMessage('LINEログインに移動しています…', false);
+          liff.login();
+          return;
+        }
+
+        showMessage('Apps Scriptブリッジに接続しています…', false);
+        await initializeBridge();
+        showMessage('LINEアカウントを確認しています…', false);
+        const setup = await callServer('getSetupInfo', await getIdToken());
+        if (!setup.isAllowed) {
+          document.getElementById('setup-id').textContent = setup.userId;
+          document.getElementById('setup').hidden = false;
+          showMessage('初回設定が必要です。', false);
+          return;
+        }
+
+        showMessage('服薬記録を読み込んでいます…', false);
+        state = await callServer('getInitialData', await getIdToken());
+        selectedDate = state.today;
+        const parts = state.today.split('-').map(Number);
+        displayedMonth = new Date(parts[0], parts[1] - 1, 1);
+        document.getElementById('app').hidden = false;
+        render();
+        showMessage('', false);
+      }
+
+      function pad(number) {
+        return String(number).padStart(2, '0');
+      }
+
+      function dateKey(year, month, day) {
+        return year + '-' + pad(month) + '-' + pad(day);
+      }
+
+      function recordsMap() {
+        return new Map(state.records.map(function (record) {
+          return [record.date, record.taken];
+        }));
+      }
+
+      function render() {
+        renderCalendar();
+        renderEditor();
+        document.getElementById('medication-days').textContent = state.medicationDays;
+      }
+
+      function renderCalendar() {
+        const calendar = document.getElementById('calendar');
+        calendar.replaceChildren();
+        weekdays.forEach(function (weekday) {
+          const label = document.createElement('div');
+          label.className = 'weekday';
+          label.textContent = weekday;
+          calendar.appendChild(label);
+        });
+
+        const year = displayedMonth.getFullYear();
+        const month = displayedMonth.getMonth();
+        document.getElementById('month-label').textContent =
+          year + '年' + (month + 1) + '月';
+        document.getElementById('next-month').disabled =
+          year > Number(state.today.slice(0, 4))
+          || (year === Number(state.today.slice(0, 4))
+            && month >= Number(state.today.slice(5, 7)) - 1);
+
+        const firstWeekday = new Date(year, month, 1).getDay();
+        const numberOfDays = new Date(year, month + 1, 0).getDate();
+        const entries = recordsMap();
+        for (let blank = 0; blank < firstWeekday; blank += 1) {
+          calendar.appendChild(document.createElement('div'));
+        }
+        for (let day = 1; day <= numberOfDays; day += 1) {
+          const key = dateKey(year, month + 1, day);
+          const future = key > state.today;
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'day';
+          button.disabled = future;
+          button.classList.toggle('selected', key === selectedDate);
+          button.classList.toggle('today', key === state.today);
+          button.classList.toggle('future', future);
+          button.setAttribute('aria-label', key + ' ' + statusLabel(entries, key));
+
+          const number = document.createElement('span');
+          number.className = 'day-number';
+          number.textContent = day;
+          const status = document.createElement('span');
+          status.className = 'status';
+          if (entries.has(key)) {
+            const taken = entries.get(key);
+            status.textContent = taken ? '✓' : '×';
+            status.classList.add(taken ? 'taken' : 'not-taken');
+          } else {
+            status.textContent = '·';
+          }
+          button.append(number, status);
+          button.addEventListener('click', function () {
+            selectedDate = key;
+            render();
+          });
+          calendar.appendChild(button);
+        }
+      }
+
+      function statusLabel(entries, key) {
+        if (!entries.has(key)) return '未記録';
+        return entries.get(key) ? '服薬した' : '服薬しなかった';
+      }
+
+      function renderEditor() {
+        const parts = selectedDate.split('-').map(Number);
+        document.getElementById('selected-date').textContent =
+          parts[0] + '年' + parts[1] + '月' + parts[2] + '日の記録';
+        const entries = recordsMap();
+        const current = entries.has(selectedDate)
+          ? String(entries.get(selectedDate))
+          : 'null';
+        document.querySelectorAll('input[name="taken"]').forEach(function (input) {
+          input.checked = input.value === current;
+        });
+      }
+
+      document.getElementById('previous-month').addEventListener('click', function () {
+        displayedMonth = new Date(displayedMonth.getFullYear(), displayedMonth.getMonth() - 1, 1);
+        renderCalendar();
+      });
+      document.getElementById('next-month').addEventListener('click', function () {
+        if (!this.disabled) {
+          displayedMonth = new Date(displayedMonth.getFullYear(), displayedMonth.getMonth() + 1, 1);
+          renderCalendar();
+        }
+      });
+      document.getElementById('save').addEventListener('click', async function () {
+        if (isSaving) return;
+        const selected = document.querySelector('input[name="taken"]:checked');
+        if (!selected) {
+          showMessage('服薬状況を選択してください。', true);
+          return;
+        }
+        isSaving = true;
+        this.disabled = true;
+        showMessage('保存しています…', false);
+        try {
+          const value = selected.value === 'null' ? null : selected.value === 'true';
+          state = await callServer('saveDailyRecord', await getIdToken(), selectedDate, value);
+          render();
+          showMessage('保存しました。', false);
+        } catch (error) {
+          showMessage(error.message, true);
+        } finally {
+          isSaving = false;
+          this.disabled = false;
+        }
+      });
+
+      start().catch(function (error) {
+        showMessage(error.message, true);
+      });
+    </script>
+  </body>
+</html>
