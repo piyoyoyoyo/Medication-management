@@ -55,6 +55,7 @@
         font-size: .86rem;
       }
       .day.selected { border-color: #6654c7; background: #f0edff; }
+      .day.milestone-120 { outline: 2px solid #efb4c6; outline-offset: -3px; }
       .day.today .day-number { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
       .day.future { color: #a7a9b1; }
       .status { display: flex; min-height: 1em; justify-content: center; gap: 4px; font-size: .72rem; }
@@ -63,20 +64,18 @@
       .status .bleeding { color: #c34a66; }
       .legend-bleeding { color: #c34a66; }
       .status .rest-period, .legend-rest { color: #888; }
-      .form-title { margin: 0 0 12px; font-size: 1rem; }
-      .field-title { margin: 14px 0 8px; font-size: .92rem; }
-      .choices { display: flex; gap: 10px; flex-wrap: wrap; }
-      .choice {
-        display: flex;
-        min-height: 44px;
-        align-items: center;
-        gap: 8px;
-        padding: 8px 12px;
-        border: 1px solid #d5d8e2;
-        border-radius: 10px;
+      .legend-milestone {
+        display: inline-block;
+        margin-left: 4px;
+        padding: 0 5px;
+        border: 2px solid #efb4c6;
+        border-radius: 4px;
+        line-height: 1.3;
       }
-      .actions { display: flex; gap: 8px; margin-top: 14px; }
+      .form-title { margin: 0 0 8px; font-size: 1rem; }
       .primary { border-color: #6654c7; background: #6654c7; color: white; }
+      .rest-control { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+      .rest-control p { margin: 0; }
       .hint, #message { color: #686d7c; font-size: .88rem; line-height: 1.5; }
       #message { min-height: 1.5em; margin: 12px 2px 0; }
       #message.error { color: #b42318; }
@@ -118,22 +117,15 @@
             <button id="next-month" type="button" aria-label="次の月">›</button>
           </div>
           <div id="calendar" class="calendar" aria-label="服薬カレンダー"></div>
-          <p class="hint">✓ 服薬　× 服薬なし　<span class="legend-bleeding">●</span> 出血あり　<span class="legend-rest">●</span> 休薬期間</p>
+          <p class="hint">✓ 服薬　× 服薬なし　<span class="legend-bleeding">●</span> 出血あり　<span class="legend-rest">●</span> 休薬期間　<span class="legend-milestone">120日目</span></p>
         </section>
         <section class="card">
           <h2 id="selected-date" class="form-title">日付を選択してください</h2>
-          <h3 class="field-title">服薬状況</h3>
-          <div class="choices" role="radiogroup" aria-label="服薬状況">
-            <label class="choice"><input type="radio" name="taken" value="true">服薬した</label>
-            <label class="choice"><input type="radio" name="taken" value="false" checked>服薬していない</label>
-          </div>
-          <h3 class="field-title">出血</h3>
-          <div class="choices" role="radiogroup" aria-label="出血状況">
-            <label class="choice"><input type="radio" name="bleeding" value="true">出血あり</label>
-            <label class="choice"><input type="radio" name="bleeding" value="false" checked>出血なし</label>
-          </div>
-          <div class="actions">
-            <button id="save" class="primary" type="button">保存</button>
+          <p id="selected-status" class="hint"></p>
+          <p class="hint">カレンダーの日付をタップすると、服薬した → 服薬した（出血あり） → 服薬なし の順に切り替えて自動保存します。服薬なしの次は「服薬した」に戻ります。</p>
+          <div class="rest-control">
+            <p>休薬設定: <strong id="selected-rest-status">休薬なし</strong></p>
+            <button id="rest-toggle" type="button">休薬にする</button>
           </div>
         </section>
       </div>
@@ -392,6 +384,14 @@
         }));
       }
 
+      function isRestDate(date, record) {
+        if (record.restOverride === true) return true;
+        if (record.restOverride === false) return false;
+        return state.restPeriods.some(function (period) {
+          return date >= period.startDate && date <= period.endDate;
+        });
+      }
+
       function render() {
         renderCalendar();
         renderEditor();
@@ -412,10 +412,14 @@
         const month = displayedMonth.getMonth();
         document.getElementById('month-label').textContent =
           year + '年' + (month + 1) + '月';
+        const lastNavigableDate = state.day120Date && state.day120Date > state.today
+          ? state.day120Date
+          : state.today;
+        const lastNavigableYear = Number(lastNavigableDate.slice(0, 4));
+        const lastNavigableMonth = Number(lastNavigableDate.slice(5, 7)) - 1;
         document.getElementById('next-month').disabled =
-          year > Number(state.today.slice(0, 4))
-          || (year === Number(state.today.slice(0, 4))
-            && month >= Number(state.today.slice(5, 7)) - 1);
+          year > lastNavigableYear
+          || (year === lastNavigableYear && month >= lastNavigableMonth);
 
         const firstWeekday = new Date(year, month, 1).getDay();
         const numberOfDays = new Date(year, month + 1, 0).getDate();
@@ -429,14 +433,17 @@
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'day';
-          button.disabled = future;
+          button.disabled = future || isSaving;
           button.classList.toggle('selected', key === selectedDate);
           button.classList.toggle('today', key === state.today);
           button.classList.toggle('future', future);
-          const record = entries.get(key) || { taken: false, bleeding: false };
-          const restPeriod = state.restPeriods.some(function (period) {
-            return key >= period.startDate && key <= period.endDate;
-          });
+          button.classList.toggle('milestone-120', key === state.day120Date);
+          const record = entries.get(key) || {
+            taken: false,
+            bleeding: false,
+            restOverride: null
+          };
+          const restPeriod = isRestDate(key, record);
           button.setAttribute('aria-label', key + ' ' + statusLabel(record, restPeriod));
 
           const number = document.createElement('span');
@@ -462,17 +469,19 @@
             restStatus.setAttribute('aria-hidden', 'true');
             status.appendChild(restStatus);
           }
+          if (key === state.day120Date) {
+            button.setAttribute('aria-label', button.getAttribute('aria-label') + '、服薬日数120日目');
+          }
           button.append(number, status);
           button.addEventListener('click', function () {
-            selectedDate = key;
-            render();
+            cycleMedicationStatus(key);
           });
           calendar.appendChild(button);
         }
       }
 
       function statusLabel(record, restPeriod) {
-        return (record.taken ? '服薬した' : '服薬していない')
+        return (record.taken ? '服薬した' : '服薬なし')
           + '、' + (record.bleeding ? '出血あり' : '出血なし')
           + (restPeriod ? '、休薬期間' : '');
       }
@@ -482,13 +491,21 @@
         document.getElementById('selected-date').textContent =
           parts[0] + '年' + parts[1] + '月' + parts[2] + '日の記録';
         const entries = recordsMap();
-        const current = entries.get(selectedDate) || { taken: false, bleeding: false };
-        document.querySelectorAll('input[name="taken"]').forEach(function (input) {
-          input.checked = input.value === String(current.taken);
-        });
-        document.querySelectorAll('input[name="bleeding"]').forEach(function (input) {
-          input.checked = input.value === String(current.bleeding);
-        });
+        const current = entries.get(selectedDate) || {
+          taken: false,
+          bleeding: false,
+          restOverride: null
+        };
+        document.getElementById('selected-status').textContent = statusLabel(
+          current,
+          isRestDate(selectedDate, current)
+        );
+        const restActive = isRestDate(selectedDate, current);
+        document.getElementById('selected-rest-status').textContent =
+          restActive ? '休薬' : '休薬なし';
+        const restToggle = document.getElementById('rest-toggle');
+        restToggle.textContent = restActive ? '休薬なしにする' : '休薬にする';
+        restToggle.disabled = selectedDate > state.today || isSaving;
       }
 
       document.getElementById('previous-month').addEventListener('click', function () {
@@ -501,32 +518,68 @@
           renderCalendar();
         }
       });
-      document.getElementById('save').addEventListener('click', async function () {
+      async function saveDayRecord(date, record, successMessage) {
         if (isSaving) return;
-        const selected = document.querySelector('input[name="taken"]:checked');
-        const bleedingSelected = document.querySelector('input[name="bleeding"]:checked');
-        if (!selected || !bleedingSelected) {
-          showMessage('服薬状況と出血状況を選択してください。', true);
-          return;
-        }
         isSaving = true;
-        this.disabled = true;
+        selectedDate = date;
+        render();
         showMessage('保存しています…', false);
         try {
-          const taken = selected.value === 'true';
-          const bleeding = bleedingSelected.value === 'true';
           state = await callServer(
-            'saveDailyRecord', await getIdToken(), selectedDate, taken, bleeding
+            'saveDailyRecord',
+            await getIdToken(),
+            date,
+            record.taken,
+            record.bleeding,
+            record.restOverride
           );
           render();
-          showMessage('保存しました。', false);
+          showMessage(successMessage, false);
           showRestPromptIfNeeded();
         } catch (error) {
           showMessage(error.message, true);
         } finally {
           isSaving = false;
-          this.disabled = false;
+          render();
         }
+      }
+
+      function cycleMedicationStatus(date) {
+        if (isSaving) return;
+        const current = recordsMap().get(date) || {
+          taken: false,
+          bleeding: false,
+          restOverride: null
+        };
+        let next;
+        if (!current.taken) {
+          next = { taken: true, bleeding: false, restOverride: false };
+        } else if (!current.bleeding) {
+          next = { taken: true, bleeding: true, restOverride: false };
+        } else {
+          next = {
+            taken: false,
+            bleeding: false,
+            restOverride: current.restOverride
+          };
+        }
+        saveDayRecord(date, next, '記録を保存しました。');
+      }
+
+      document.getElementById('rest-toggle').addEventListener('click', function () {
+        if (isSaving || selectedDate > state.today) return;
+        const current = recordsMap().get(selectedDate) || {
+          taken: false,
+          bleeding: false,
+          restOverride: null
+        };
+        const restActive = isRestDate(selectedDate, current);
+        const nextRest = !restActive;
+        saveDayRecord(selectedDate, {
+          taken: nextRest ? false : current.taken,
+          bleeding: current.bleeding,
+          restOverride: nextRest
+        }, nextRest ? '休薬として記録しました。' : '休薬なしとして記録しました。');
       });
 
       async function answerRestPrompt(accepted) {
