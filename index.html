@@ -122,6 +122,8 @@
         'https://script.google.com',
         'https://script.googleusercontent.com'
       ]);
+      const GAS_BRIDGE_DYNAMIC_ORIGIN =
+        /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/i;
       const weekdays = ['日', '月', '火', '水', '木', '金', '土'];
       let state = null;
       let selectedDate = '';
@@ -173,7 +175,8 @@
           return;
         }
 
-        if (!GAS_BRIDGE_ORIGINS.has(event.origin)) {
+        if (!GAS_BRIDGE_ORIGINS.has(event.origin)
+            && !GAS_BRIDGE_DYNAMIC_ORIGIN.test(event.origin)) {
           bridgeDiagnostic = '想定外の送信元: ' + event.origin;
           return;
         }
