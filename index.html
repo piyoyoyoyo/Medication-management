@@ -61,6 +61,8 @@
       .status .taken { color: #23804a; }
       .status .not-taken { color: #c34a4a; }
       .status .bleeding { color: #c34a66; }
+      .legend-bleeding { color: #c34a66; }
+      .status .rest-period, .legend-rest { color: #888; }
       .form-title { margin: 0 0 12px; font-size: 1rem; }
       .field-title { margin: 14px 0 8px; font-size: .92rem; }
       .choices { display: flex; gap: 10px; flex-wrap: wrap; }
@@ -79,6 +81,19 @@
       #message { min-height: 1.5em; margin: 12px 2px 0; }
       #message.error { color: #b42318; }
       .setup-id { overflow-wrap: anywhere; padding: 10px; background: #f5f6fa; border-radius: 8px; }
+      dialog {
+        width: min(calc(100% - 32px), 440px);
+        padding: 22px;
+        border: 1px solid #e6e8ef;
+        border-radius: 16px;
+        box-shadow: 0 12px 40px #202a4433;
+        color: inherit;
+        font: inherit;
+      }
+      dialog::backdrop { background: #202a4470; }
+      dialog h2 { margin: 0 0 12px; font-size: 1.1rem; }
+      dialog p { line-height: 1.6; }
+      .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
     </style>
   </head>
   <body>
@@ -103,7 +118,7 @@
             <button id="next-month" type="button" aria-label="次の月">›</button>
           </div>
           <div id="calendar" class="calendar" aria-label="服薬カレンダー"></div>
-          <p class="hint">✓ 服薬　× 服薬なし　● 出血あり（印なし＝出血なし）</p>
+          <p class="hint">✓ 服薬　× 服薬なし　<span class="legend-bleeding">●</span> 出血あり　<span class="legend-rest">●</span> 休薬期間</p>
         </section>
         <section class="card">
           <h2 id="selected-date" class="form-title">日付を選択してください</h2>
@@ -122,6 +137,14 @@
           </div>
         </section>
       </div>
+      <dialog id="rest-dialog" aria-labelledby="rest-dialog-title">
+        <h2 id="rest-dialog-title">休薬期間の記録確認</h2>
+        <p>服薬と出血の記録が設定条件に達しました。処方元から確認済みのルールに基づき、今日の服薬記録は維持したまま、明日から4日間を休薬期間として記録しますか？</p>
+        <div class="dialog-actions">
+          <button id="rest-no" type="button">いいえ</button>
+          <button id="rest-yes" class="primary" type="button">はい</button>
+        </div>
+      </dialog>
     </main>
     <script>
       const APP_CONFIG = window.APP_CONFIG || {};
@@ -145,6 +168,8 @@
       let bridgeNonce = '';
       let bridgeDiagnostic = 'ブリッジから応答を受信していません';
       let bridgeSequence = 0;
+      let shownRestEpisode = '';
+      let isRespondingToRestPrompt = false;
       const bridgeRequests = new Map();
 
       function showMessage(text, isError) {
@@ -350,6 +375,7 @@
         document.getElementById('app').hidden = false;
         render();
         showMessage('', false);
+        showRestPromptIfNeeded();
       }
 
       function pad(number) {
@@ -408,7 +434,10 @@
           button.classList.toggle('today', key === state.today);
           button.classList.toggle('future', future);
           const record = entries.get(key) || { taken: false, bleeding: false };
-          button.setAttribute('aria-label', key + ' ' + statusLabel(record));
+          const restPeriod = state.restPeriods.some(function (period) {
+            return key >= period.startDate && key <= period.endDate;
+          });
+          button.setAttribute('aria-label', key + ' ' + statusLabel(record, restPeriod));
 
           const number = document.createElement('span');
           number.className = 'day-number';
@@ -426,6 +455,13 @@
             bleedingStatus.setAttribute('aria-hidden', 'true');
             status.appendChild(bleedingStatus);
           }
+          if (restPeriod) {
+            const restStatus = document.createElement('span');
+            restStatus.className = 'rest-period';
+            restStatus.textContent = '●';
+            restStatus.setAttribute('aria-hidden', 'true');
+            status.appendChild(restStatus);
+          }
           button.append(number, status);
           button.addEventListener('click', function () {
             selectedDate = key;
@@ -435,9 +471,10 @@
         }
       }
 
-      function statusLabel(record) {
+      function statusLabel(record, restPeriod) {
         return (record.taken ? '服薬した' : '服薬していない')
-          + '、' + (record.bleeding ? '出血あり' : '出血なし');
+          + '、' + (record.bleeding ? '出血あり' : '出血なし')
+          + (restPeriod ? '、休薬期間' : '');
       }
 
       function renderEditor() {
@@ -483,12 +520,61 @@
           );
           render();
           showMessage('保存しました。', false);
+          showRestPromptIfNeeded();
         } catch (error) {
           showMessage(error.message, true);
         } finally {
           isSaving = false;
           this.disabled = false;
         }
+      });
+
+      async function answerRestPrompt(accepted) {
+        if (isRespondingToRestPrompt || !state || !state.restPrompt) return;
+        isRespondingToRestPrompt = true;
+        const episodeStart = state.restPrompt.episodeStart;
+        const yesButton = document.getElementById('rest-yes');
+        const noButton = document.getElementById('rest-no');
+        yesButton.disabled = true;
+        noButton.disabled = true;
+        try {
+          const response = await callServer(
+            'respondToRestPrompt', await getIdToken(), episodeStart, accepted
+          );
+          state = response.snapshot;
+          render();
+          document.getElementById('rest-dialog').close();
+          const message = response.alreadyRecorded
+            ? (response.accepted
+              ? 'この出血エピソードはすでに休薬期間として記録されています。'
+              : 'この出血エピソードはすでに「いいえ」で回答済みです。')
+            : (response.accepted
+              ? '明日から4日間を休薬期間として記録しました。'
+              : '今回は休薬期間を記録しませんでした。');
+          showMessage(message, false);
+        } catch (error) {
+          showMessage(error.message, true);
+        } finally {
+          isRespondingToRestPrompt = false;
+          yesButton.disabled = false;
+          noButton.disabled = false;
+        }
+      }
+
+      function showRestPromptIfNeeded() {
+        if (!state || !state.restPrompt
+            || state.restPrompt.episodeStart === shownRestEpisode) {
+          return;
+        }
+        shownRestEpisode = state.restPrompt.episodeStart;
+        document.getElementById('rest-dialog').showModal();
+      }
+
+      document.getElementById('rest-yes').addEventListener('click', function () {
+        answerRestPrompt(true);
+      });
+      document.getElementById('rest-no').addEventListener('click', function () {
+        answerRestPrompt(false);
       });
 
       start().catch(function (error) {
