@@ -134,6 +134,7 @@
       let rejectBridgeReady = null;
       let bridgeOrigin = '';
       let bridgeNonce = '';
+      let bridgeDiagnostic = 'ブリッジから応答を受信していません';
       let bridgeSequence = 0;
       const bridgeRequests = new Map();
 
@@ -168,15 +169,25 @@
       }
 
       function handleBridgeMessage(event) {
-        if (!bridgeFrame || !GAS_BRIDGE_ORIGINS.has(event.origin)) {
+        if (!bridgeFrame) {
           return;
         }
 
+        if (!GAS_BRIDGE_ORIGINS.has(event.origin)) {
+          bridgeDiagnostic = '想定外の送信元: ' + event.origin;
+          return;
+        }
         const message = event.data;
-        if (!message || typeof message !== 'object' || message.nonce !== bridgeNonce) {
+        if (!message || typeof message !== 'object') {
+          bridgeDiagnostic = 'ブリッジから不明な形式のメッセージを受信';
+          return;
+        }
+        if (message.nonce !== bridgeNonce) {
+          bridgeDiagnostic = 'ブリッジのnonceが一致しません';
           return;
         }
         if (message.type === 'ready') {
+          bridgeDiagnostic = 'readyを受信: ' + event.origin;
           bridgeOrigin = event.origin;
           bridgeWindow = event.source;
           if (resolveBridgeReady) {
@@ -188,6 +199,7 @@
         }
         if (message.type !== 'response' || event.source !== bridgeWindow
             || typeof message.requestId !== 'string') {
+          bridgeDiagnostic = 'ブリッジ応答の送信元または形式が不正';
           return;
         }
 
@@ -241,7 +253,10 @@
           const timeout = setTimeout(function () {
             rejectBridgeReady = null;
             resolveBridgeReady = null;
-            reject(new Error('Apps Scriptブリッジが起動しません。FRONTEND_ORIGINとGASのデプロイ設定を確認してください。'));
+            reject(new Error(
+              'Apps Scriptブリッジが起動しません。現在のorigin: '
+              + window.location.origin + '。診断: ' + bridgeDiagnostic
+            ));
           }, 30000);
           resolveBridgeReady = function () {
             clearTimeout(timeout);
