@@ -57,10 +57,12 @@
       .day.selected { border-color: #6654c7; background: #f0edff; }
       .day.today .day-number { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
       .day.future { color: #a7a9b1; }
-      .status { min-height: 1em; font-size: .72rem; }
-      .status.taken { color: #23804a; }
-      .status.not-taken { color: #c34a4a; }
+      .status { display: flex; min-height: 1em; justify-content: center; gap: 4px; font-size: .72rem; }
+      .status .taken { color: #23804a; }
+      .status .not-taken { color: #c34a4a; }
+      .status .bleeding { color: #c34a66; }
       .form-title { margin: 0 0 12px; font-size: 1rem; }
+      .field-title { margin: 14px 0 8px; font-size: .92rem; }
       .choices { display: flex; gap: 10px; flex-wrap: wrap; }
       .choice {
         display: flex;
@@ -101,14 +103,19 @@
             <button id="next-month" type="button" aria-label="次の月">›</button>
           </div>
           <div id="calendar" class="calendar" aria-label="服薬カレンダー"></div>
-          <p class="hint">✓ 服薬　× 服薬なし　· 未記録</p>
+          <p class="hint">✓ 服薬　× 服薬なし　● 出血あり（印なし＝出血なし）</p>
         </section>
         <section class="card">
           <h2 id="selected-date" class="form-title">日付を選択してください</h2>
+          <h3 class="field-title">服薬状況</h3>
           <div class="choices" role="radiogroup" aria-label="服薬状況">
             <label class="choice"><input type="radio" name="taken" value="true">服薬した</label>
-            <label class="choice"><input type="radio" name="taken" value="false">服薬しなかった</label>
-            <label class="choice"><input type="radio" name="taken" value="null">未記録に戻す</label>
+            <label class="choice"><input type="radio" name="taken" value="false" checked>服薬していない</label>
+          </div>
+          <h3 class="field-title">出血</h3>
+          <div class="choices" role="radiogroup" aria-label="出血状況">
+            <label class="choice"><input type="radio" name="bleeding" value="true">出血あり</label>
+            <label class="choice"><input type="radio" name="bleeding" value="false" checked>出血なし</label>
           </div>
           <div class="actions">
             <button id="save" class="primary" type="button">保存</button>
@@ -355,7 +362,7 @@
 
       function recordsMap() {
         return new Map(state.records.map(function (record) {
-          return [record.date, record.taken];
+          return [record.date, record];
         }));
       }
 
@@ -400,19 +407,24 @@
           button.classList.toggle('selected', key === selectedDate);
           button.classList.toggle('today', key === state.today);
           button.classList.toggle('future', future);
-          button.setAttribute('aria-label', key + ' ' + statusLabel(entries, key));
+          const record = entries.get(key) || { taken: false, bleeding: false };
+          button.setAttribute('aria-label', key + ' ' + statusLabel(record));
 
           const number = document.createElement('span');
           number.className = 'day-number';
           number.textContent = day;
           const status = document.createElement('span');
           status.className = 'status';
-          if (entries.has(key)) {
-            const taken = entries.get(key);
-            status.textContent = taken ? '✓' : '×';
-            status.classList.add(taken ? 'taken' : 'not-taken');
-          } else {
-            status.textContent = '·';
+          const medicationStatus = document.createElement('span');
+          medicationStatus.className = record.taken ? 'taken' : 'not-taken';
+          medicationStatus.textContent = record.taken ? '✓' : '×';
+          status.appendChild(medicationStatus);
+          if (record.bleeding) {
+            const bleedingStatus = document.createElement('span');
+            bleedingStatus.className = 'bleeding';
+            bleedingStatus.textContent = '●';
+            bleedingStatus.setAttribute('aria-hidden', 'true');
+            status.appendChild(bleedingStatus);
           }
           button.append(number, status);
           button.addEventListener('click', function () {
@@ -423,9 +435,9 @@
         }
       }
 
-      function statusLabel(entries, key) {
-        if (!entries.has(key)) return '未記録';
-        return entries.get(key) ? '服薬した' : '服薬しなかった';
+      function statusLabel(record) {
+        return (record.taken ? '服薬した' : '服薬していない')
+          + '、' + (record.bleeding ? '出血あり' : '出血なし');
       }
 
       function renderEditor() {
@@ -433,11 +445,12 @@
         document.getElementById('selected-date').textContent =
           parts[0] + '年' + parts[1] + '月' + parts[2] + '日の記録';
         const entries = recordsMap();
-        const current = entries.has(selectedDate)
-          ? String(entries.get(selectedDate))
-          : 'null';
+        const current = entries.get(selectedDate) || { taken: false, bleeding: false };
         document.querySelectorAll('input[name="taken"]').forEach(function (input) {
-          input.checked = input.value === current;
+          input.checked = input.value === String(current.taken);
+        });
+        document.querySelectorAll('input[name="bleeding"]').forEach(function (input) {
+          input.checked = input.value === String(current.bleeding);
         });
       }
 
@@ -454,16 +467,20 @@
       document.getElementById('save').addEventListener('click', async function () {
         if (isSaving) return;
         const selected = document.querySelector('input[name="taken"]:checked');
-        if (!selected) {
-          showMessage('服薬状況を選択してください。', true);
+        const bleedingSelected = document.querySelector('input[name="bleeding"]:checked');
+        if (!selected || !bleedingSelected) {
+          showMessage('服薬状況と出血状況を選択してください。', true);
           return;
         }
         isSaving = true;
         this.disabled = true;
         showMessage('保存しています…', false);
         try {
-          const value = selected.value === 'null' ? null : selected.value === 'true';
-          state = await callServer('saveDailyRecord', await getIdToken(), selectedDate, value);
+          const taken = selected.value === 'true';
+          const bleeding = bleedingSelected.value === 'true';
+          state = await callServer(
+            'saveDailyRecord', await getIdToken(), selectedDate, taken, bleeding
+          );
           render();
           showMessage('保存しました。', false);
         } catch (error) {
