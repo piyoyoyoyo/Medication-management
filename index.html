@@ -172,6 +172,7 @@
       ]);
       const GAS_BRIDGE_DYNAMIC_ORIGIN =
         /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/i;
+      const SERVER_REQUEST_TIMEOUT_MS = 90000;
       const weekdays = ['日', '月', '火', '水', '木', '金', '土'];
       let state = null;
       let selectedDate = '';
@@ -202,20 +203,30 @@
             const requestId = String(Date.now()) + '-' + (++bridgeSequence);
             const timeout = setTimeout(function () {
               bridgeRequests.delete(requestId);
-              reject(new Error('Apps Scriptから応答がありません。Apps Scriptの「実行数」で処理状態を確認してください。'));
-            }, 30000);
+              reject(new Error(
+                'Apps Scriptから「' + method + '」の応答がありません（90秒）。'
+                + 'Apps Scriptの「実行数」とBridge診断を確認してください。'
+                + ' Bridge診断: ' + bridgeDiagnostic
+              ));
+            }, SERVER_REQUEST_TIMEOUT_MS);
             bridgeRequests.set(requestId, {
               resolve: resolve,
               reject: reject,
               timeout: timeout
             });
-            bridgeWindow.postMessage({
-              type: 'request',
-              nonce: bridgeNonce,
-              requestId: requestId,
-              method: method,
-              args: args
-            }, bridgeOrigin);
+            try {
+              bridgeWindow.postMessage({
+                type: 'request',
+                nonce: bridgeNonce,
+                requestId: requestId,
+                method: method,
+                args: args
+              }, bridgeOrigin);
+            } catch (error) {
+              clearTimeout(timeout);
+              bridgeRequests.delete(requestId);
+              reject(new Error('Bridgeへリクエストを送信できませんでした: ' + error.message));
+            }
           });
         });
       }
