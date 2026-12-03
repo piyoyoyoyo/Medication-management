@@ -76,6 +76,12 @@
       .primary { border-color: #6654c7; background: #6654c7; color: white; }
       .rest-control { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
       .rest-control p { margin: 0; }
+      .rest-schedule { margin-top: 18px; padding-top: 14px; border-top: 1px solid #e6e8ef; }
+      .rest-schedule[hidden] { display: none; }
+      .rest-schedule p { margin: 0 0 10px; }
+      .rest-schedule-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .rest-schedule-controls input { min-height: 42px; padding: 6px 8px; border: 1px solid #d5d8e2; border-radius: 10px; font: inherit; }
+      .danger { border-color: #b42318; color: #b42318; }
       .hint, #message { color: #686d7c; font-size: .88rem; line-height: 1.5; }
       #message { min-height: 1.5em; margin: 12px 2px 0; }
       #message.error { color: #b42318; }
@@ -126,6 +132,16 @@
           <div class="rest-control">
             <p>休薬設定: <strong id="selected-rest-status">休薬なし</strong></p>
             <button id="rest-toggle" type="button">休薬にする</button>
+          </div>
+          <div id="rest-schedule" class="rest-schedule" hidden>
+            <p><strong>直近の休薬予定</strong> <span id="rest-schedule-range"></span></p>
+            <p class="hint">開始日を変更すると、休薬期間は4日間に保たれます。開始日当日まで変更・取消できます。</p>
+            <div class="rest-schedule-controls">
+              <label for="rest-start-date">開始日</label>
+              <input id="rest-start-date" type="date">
+              <button id="update-rest-period" type="button">開始日を変更</button>
+              <button id="cancel-rest-period" class="danger" type="button">予定全体を取り消す</button>
+            </div>
           </div>
         </section>
       </div>
@@ -392,6 +408,16 @@
         });
       }
 
+      function getEditableRestPeriod() {
+        return state.restPeriods
+          .filter(function (period) {
+            return period.startDate >= state.today;
+          })
+          .sort(function (left, right) {
+            return left.startDate.localeCompare(right.startDate);
+          })[0] || null;
+      }
+
       function render() {
         renderCalendar();
         renderEditor();
@@ -506,6 +532,20 @@
         const restToggle = document.getElementById('rest-toggle');
         restToggle.textContent = restActive ? '休薬なしにする' : '休薬にする';
         restToggle.disabled = selectedDate > state.today || isSaving;
+
+        const editablePeriod = getEditableRestPeriod();
+        const schedule = document.getElementById('rest-schedule');
+        schedule.hidden = !editablePeriod;
+        if (editablePeriod) {
+          document.getElementById('rest-schedule-range').textContent =
+            editablePeriod.startDate + ' ～ ' + editablePeriod.endDate;
+          const startDateInput = document.getElementById('rest-start-date');
+          startDateInput.value = editablePeriod.startDate;
+          startDateInput.min = state.today;
+          document.getElementById('update-rest-period').disabled = isSaving;
+          document.getElementById('cancel-rest-period').disabled = isSaving;
+          startDateInput.disabled = isSaving;
+        }
       }
 
       document.getElementById('previous-month').addEventListener('click', function () {
@@ -580,6 +620,52 @@
           bleeding: current.bleeding,
           restOverride: nextRest
         }, nextRest ? '休薬として記録しました。' : '休薬なしとして記録しました。');
+      });
+
+      async function changeRestPeriod(cancel) {
+        if (isSaving) return;
+        const period = getEditableRestPeriod();
+        if (!period) {
+          showMessage('変更できる休薬予定がありません。画面を再読み込みしてください。', true);
+          return;
+        }
+        const startDateInput = document.getElementById('rest-start-date');
+        const newStartDate = startDateInput.value;
+        if (!cancel && (!newStartDate || newStartDate < state.today)) {
+          showMessage('開始日は今日以降の日付を選択してください。', true);
+          return;
+        }
+        if (cancel && !window.confirm(
+          period.startDate + 'からの4日間の休薬予定を取り消します。よろしいですか？'
+        )) {
+          return;
+        }
+
+        isSaving = true;
+        render();
+        showMessage(cancel ? '休薬予定を取り消しています…' : '休薬予定を変更しています…', false);
+        try {
+          state = await callServer(
+            cancel ? 'cancelRestPeriod' : 'updateRestPeriod',
+            await getIdToken(),
+            period.episodeStart,
+            ...(cancel ? [] : [newStartDate])
+          );
+          render();
+          showMessage(cancel ? '4日間の休薬予定を取り消しました。' : '休薬予定を変更しました。', false);
+        } catch (error) {
+          showMessage(error.message, true);
+        } finally {
+          isSaving = false;
+          render();
+        }
+      }
+
+      document.getElementById('update-rest-period').addEventListener('click', function () {
+        changeRestPeriod(false);
+      });
+      document.getElementById('cancel-rest-period').addEventListener('click', function () {
+        changeRestPeriod(true);
       });
 
       async function answerRestPrompt(accepted) {
