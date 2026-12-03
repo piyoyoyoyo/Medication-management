@@ -133,14 +133,23 @@
             <p>休薬設定: <strong id="selected-rest-status">休薬なし</strong></p>
             <button id="rest-toggle" type="button">休薬にする</button>
           </div>
-          <div id="rest-schedule" class="rest-schedule" hidden>
-            <p><strong>直近の休薬予定</strong> <span id="rest-schedule-range"></span></p>
-            <p class="hint">開始日を変更すると、休薬期間は4日間に保たれます。開始日当日まで変更・取消できます。</p>
+          <div class="rest-schedule">
+            <p><strong>休薬予定を登録</strong></p>
+            <p class="hint">開始日を指定すると、その日から4日間の休薬予定を登録します。開始日は明日以降を選択してください。</p>
             <div class="rest-schedule-controls">
-              <label for="rest-start-date">開始日</label>
-              <input id="rest-start-date" type="date">
-              <button id="update-rest-period" type="button">開始日を変更</button>
-              <button id="cancel-rest-period" class="danger" type="button">予定全体を取り消す</button>
+              <label for="new-rest-start-date">開始日</label>
+              <input id="new-rest-start-date" type="date">
+              <button id="create-rest-period" type="button">4日間を登録</button>
+            </div>
+            <div id="upcoming-rest-period" class="rest-schedule" hidden>
+              <p><strong>直近の休薬予定</strong> <span id="rest-schedule-range"></span></p>
+              <p class="hint">開始日当日まで変更・取消できます。期間は4日間固定です。</p>
+              <div class="rest-schedule-controls">
+                <label for="rest-start-date">開始日</label>
+                <input id="rest-start-date" type="date">
+                <button id="update-rest-period" type="button">開始日を変更</button>
+                <button id="cancel-rest-period" class="danger" type="button">予定全体を取り消す</button>
+              </div>
             </div>
           </div>
         </section>
@@ -394,6 +403,14 @@
         return year + '-' + pad(month) + '-' + pad(day);
       }
 
+      function addDaysToDateKey(date, days) {
+        const parts = date.split('-').map(Number);
+        const dayNumber = Math.floor(
+          Date.UTC(parts[0], parts[1] - 1, parts[2]) / 86400000
+        );
+        return new Date((dayNumber + days) * 86400000).toISOString().slice(0, 10);
+      }
+
       function recordsMap() {
         return new Map(state.records.map(function (record) {
           return [record.date, record];
@@ -533,8 +550,16 @@
         restToggle.textContent = restActive ? '休薬なしにする' : '休薬にする';
         restToggle.disabled = selectedDate > state.today || isSaving;
 
+        const newStartDateInput = document.getElementById('new-rest-start-date');
+        newStartDateInput.min = addDaysToDateKey(state.today, 1);
+        if (!newStartDateInput.value || newStartDateInput.value < newStartDateInput.min) {
+          newStartDateInput.value = newStartDateInput.min;
+        }
+        newStartDateInput.disabled = isSaving;
+        document.getElementById('create-rest-period').disabled = isSaving;
+
         const editablePeriod = getEditableRestPeriod();
-        const schedule = document.getElementById('rest-schedule');
+        const schedule = document.getElementById('upcoming-rest-period');
         schedule.hidden = !editablePeriod;
         if (editablePeriod) {
           document.getElementById('rest-schedule-range').textContent =
@@ -622,6 +647,33 @@
         }, nextRest ? '休薬として記録しました。' : '休薬なしとして記録しました。');
       });
 
+      async function createRestPeriod() {
+        if (isSaving) return;
+        const startDateInput = document.getElementById('new-rest-start-date');
+        const startDate = startDateInput.value;
+        if (!startDate || startDate <= state.today) {
+          showMessage('新しい休薬予定の開始日は明日以降にしてください。', true);
+          return;
+        }
+
+        isSaving = true;
+        render();
+        showMessage('休薬予定を登録しています…', false);
+        try {
+          state = await callServer(
+            'createRestPeriod', await getIdToken(), startDate
+          );
+          startDateInput.value = '';
+          render();
+          showMessage('4日間の休薬予定を登録しました。', false);
+        } catch (error) {
+          showMessage(error.message, true);
+        } finally {
+          isSaving = false;
+          render();
+        }
+      }
+
       async function changeRestPeriod(cancel) {
         if (isSaving) return;
         const period = getEditableRestPeriod();
@@ -667,6 +719,7 @@
       document.getElementById('cancel-rest-period').addEventListener('click', function () {
         changeRestPeriod(true);
       });
+      document.getElementById('create-rest-period').addEventListener('click', createRestPeriod);
 
       async function answerRestPrompt(accepted) {
         if (isRespondingToRestPrompt || !state || !state.restPrompt) return;
