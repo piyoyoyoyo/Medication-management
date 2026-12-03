@@ -130,9 +130,10 @@
           <p id="selected-status" class="hint"></p>
           <p class="hint">カレンダーの日付をタップすると、服薬した → 服薬した（出血あり） → 服薬なし の順に切り替えて自動保存します。服薬なしの次は「服薬した」に戻ります。</p>
           <div class="rest-control">
-            <p>休薬設定: <strong id="selected-rest-status">休薬なし</strong></p>
-            <button id="rest-toggle" type="button">休薬にする</button>
+            <p>選択日の休薬状況: <strong id="selected-rest-status">休薬なし</strong></p>
+            <button id="rest-toggle" type="button">今日から4日間を休薬にする</button>
           </div>
+          <p class="hint">「今日から4日間を休薬にする」を選ぶと、今日の記録を服薬なしにして、今日から4日間を休薬として登録します。「休薬なしにする」は選択日のみの設定です。</p>
           <div class="rest-schedule">
             <p><strong>休薬予定を登録</strong></p>
             <p class="hint">開始日を指定すると、その日から4日間の休薬予定を登録します。開始日は明日以降を選択してください。</p>
@@ -141,9 +142,9 @@
               <input id="new-rest-start-date" type="date">
               <button id="create-rest-period" type="button">4日間を登録</button>
             </div>
-            <div id="upcoming-rest-period" class="rest-schedule" hidden>
+            <div id="upcoming-rest-period" class="rest-schedule">
               <p><strong>直近の休薬予定</strong> <span id="rest-schedule-range"></span></p>
-              <p class="hint">開始日当日まで変更・取消できます。期間は4日間固定です。</p>
+              <p id="rest-schedule-notice" class="hint"></p>
               <div class="rest-schedule-controls">
                 <label for="rest-start-date">開始日</label>
                 <input id="rest-start-date" type="date">
@@ -547,8 +548,10 @@
         document.getElementById('selected-rest-status').textContent =
           restActive ? '休薬' : '休薬なし';
         const restToggle = document.getElementById('rest-toggle');
-        restToggle.textContent = restActive ? '休薬なしにする' : '休薬にする';
-        restToggle.disabled = selectedDate > state.today || isSaving;
+        restToggle.textContent = restActive
+          ? '選択日を休薬なしにする'
+          : '今日から4日間を休薬にする';
+        restToggle.disabled = isSaving || (restActive && selectedDate > state.today);
 
         const newStartDateInput = document.getElementById('new-rest-start-date');
         newStartDateInput.min = addDaysToDateKey(state.today, 1);
@@ -559,17 +562,32 @@
         document.getElementById('create-rest-period').disabled = isSaving;
 
         const editablePeriod = getEditableRestPeriod();
-        const schedule = document.getElementById('upcoming-rest-period');
-        schedule.hidden = !editablePeriod;
+        const range = document.getElementById('rest-schedule-range');
+        const notice = document.getElementById('rest-schedule-notice');
+        const startDateInput = document.getElementById('rest-start-date');
+        const updateButton = document.getElementById('update-rest-period');
+        const cancelButton = document.getElementById('cancel-rest-period');
         if (editablePeriod) {
-          document.getElementById('rest-schedule-range').textContent =
-            editablePeriod.startDate + ' ～ ' + editablePeriod.endDate;
-          const startDateInput = document.getElementById('rest-start-date');
+          range.textContent = editablePeriod.startDate + ' ～ ' + editablePeriod.endDate;
+          notice.textContent = '開始日当日まで変更・取消できます。期間は4日間固定です。';
           startDateInput.value = editablePeriod.startDate;
           startDateInput.min = state.today;
-          document.getElementById('update-rest-period').disabled = isSaving;
-          document.getElementById('cancel-rest-period').disabled = isSaving;
           startDateInput.disabled = isSaving;
+          updateButton.disabled = isSaving;
+          cancelButton.disabled = isSaving;
+        } else {
+          const currentPeriod = state.restPeriods.find(function (period) {
+            return period.endDate >= state.today;
+          });
+          range.textContent = currentPeriod
+            ? currentPeriod.startDate + ' ～ ' + currentPeriod.endDate
+            : '';
+          notice.textContent = currentPeriod
+            ? '開始日を過ぎた休薬期間は変更・取消できません。'
+            : '変更・取消できる未来の休薬予定はありません。';
+          startDateInput.disabled = true;
+          updateButton.disabled = true;
+          cancelButton.disabled = true;
         }
       }
 
@@ -632,20 +650,49 @@
       }
 
       document.getElementById('rest-toggle').addEventListener('click', function () {
-        if (isSaving || selectedDate > state.today) return;
+        if (isSaving) return;
         const current = recordsMap().get(selectedDate) || {
           taken: false,
           bleeding: false,
           restOverride: null
         };
         const restActive = isRestDate(selectedDate, current);
-        const nextRest = !restActive;
-        saveDayRecord(selectedDate, {
-          taken: nextRest ? false : current.taken,
-          bleeding: current.bleeding,
-          restOverride: nextRest
-        }, nextRest ? '休薬として記録しました。' : '休薬なしとして記録しました。');
+        if (restActive) {
+          saveDayRecord(selectedDate, {
+            taken: current.taken,
+            bleeding: current.bleeding,
+            restOverride: false
+          }, '選択日を休薬なしにしました。');
+          return;
+        }
+
+        startRestPeriodToday();
       });
+
+      async function startRestPeriodToday() {
+        if (isSaving || !window.confirm(
+          '今日の記録を服薬なしにし、今日から4日間を休薬として登録します。よろしいですか？'
+        )) {
+          return;
+        }
+
+        isSaving = true;
+        render();
+        showMessage('今日から4日間の休薬を登録しています…', false);
+        try {
+          state = await callServer(
+            'startRestPeriodToday', await getIdToken()
+          );
+          selectedDate = state.today;
+          render();
+          showMessage('今日から4日間を休薬として登録しました。', false);
+        } catch (error) {
+          showMessage(error.message, true);
+        } finally {
+          isSaving = false;
+          render();
+        }
+      }
 
       async function createRestPeriod() {
         if (isSaving) return;
