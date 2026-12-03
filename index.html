@@ -172,6 +172,12 @@
       ]);
       const GAS_BRIDGE_DYNAMIC_ORIGIN =
         /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/i;
+      const UPDATED_BRIDGE_METHODS = new Set([
+        'startRestPeriodToday',
+        'createRestPeriod',
+        'updateRestPeriod',
+        'cancelRestPeriod'
+      ]);
       const SERVER_REQUEST_TIMEOUT_MS = 90000;
       const weekdays = ['日', '月', '火', '水', '木', '金', '土'];
       let state = null;
@@ -185,6 +191,7 @@
       let rejectBridgeReady = null;
       let bridgeOrigin = '';
       let bridgeNonce = '';
+      let bridgeMethods = null;
       let bridgeDiagnostic = 'ブリッジから応答を受信していません';
       let bridgeSequence = 0;
       let shownRestEpisode = '';
@@ -199,6 +206,20 @@
 
       function callServer(method, ...args) {
         return initializeBridge().then(function () {
+          if (bridgeMethods
+              && (!Object.prototype.hasOwnProperty.call(bridgeMethods, method)
+                || bridgeMethods[method] !== args.length)) {
+            throw new Error(
+              'デプロイ済みBridgeが「' + method + '」に対応していません。'
+              + 'Bridge.htmlを含むApps Scriptの新バージョンをデプロイしてください。'
+            );
+          }
+          if (!bridgeMethods && UPDATED_BRIDGE_METHODS.has(method)) {
+            throw new Error(
+              'デプロイ済みBridgeのバージョンを確認できません。'
+              + 'Bridge.htmlを含むApps Scriptの新バージョンをデプロイしてください。'
+            );
+          }
           return new Promise(function (resolve, reject) {
             const requestId = String(Date.now()) + '-' + (++bridgeSequence);
             const timeout = setTimeout(function () {
@@ -251,7 +272,11 @@
           return;
         }
         if (message.type === 'ready') {
-          bridgeDiagnostic = 'readyを受信: ' + event.origin;
+          bridgeMethods = message.methods && typeof message.methods === 'object'
+            ? message.methods
+            : null;
+          bridgeDiagnostic = 'readyを受信: ' + event.origin
+            + (bridgeMethods ? '（対応メソッド一覧あり）' : '（旧Bridge形式）');
           bridgeOrigin = event.origin;
           bridgeWindow = event.source;
           if (resolveBridgeReady) {
