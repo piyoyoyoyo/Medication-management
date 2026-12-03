@@ -80,7 +80,9 @@
       .rest-schedule[hidden] { display: none; }
       .rest-schedule p { margin: 0 0 10px; }
       .rest-schedule-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-      .rest-schedule-controls input { min-height: 42px; padding: 6px 8px; border: 1px solid #d5d8e2; border-radius: 10px; font: inherit; }
+      .rest-schedule-controls input,
+      .reminder-controls select { min-height: 42px; padding: 6px 8px; border: 1px solid #d5d8e2; border-radius: 10px; font: inherit; }
+      .reminder-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
       .danger { border-color: #b42318; color: #b42318; }
       .hint, #message { color: #686d7c; font-size: .88rem; line-height: 1.5; }
       #message { min-height: 1.5em; margin: 12px 2px 0; }
@@ -152,6 +154,17 @@
           <div class="summary"><strong id="medication-days">0</strong><span>日目（服薬日数）</span></div>
           <p class="hint">服薬開始日を1日目として今日までの日数です。服薬しない日が4日連続すると0日に戻り、次に服薬した日から数え直します。</p>
         </section>
+        <section class="card" aria-labelledby="reminder-title">
+          <h2 id="reminder-title" class="form-title">服薬リマインダー</h2>
+          <label><input id="reminder-enabled" type="checkbox"> LINE通知を有効にする</label>
+          <div class="reminder-controls">
+            <label for="reminder-hour">通知時刻</label>
+            <select id="reminder-hour"></select>
+            <button id="save-reminder-settings" class="primary" type="button">設定を保存</button>
+          </div>
+          <p id="reminder-status" class="hint"></p>
+          <p class="hint">設定時刻の前後約15分以内に、当日の記録が「服薬なし」または未記録の場合にLINE通知します。服薬済みの場合は通知しません。</p>
+        </section>
         <section class="card">
           <div class="month-nav">
             <button id="previous-month" type="button" aria-label="前の月">‹</button>
@@ -213,6 +226,7 @@
       const GAS_BRIDGE_DYNAMIC_ORIGIN =
         /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/i;
       const UPDATED_BRIDGE_METHODS = new Set([
+        'saveReminderSettings',
         'startRestPeriodToday',
         'createRestPeriod',
         'updateRestPeriod',
@@ -224,6 +238,7 @@
       let selectedDate = '';
       let displayedMonth = null;
       let isSaving = false;
+      let reminderSettingsDirty = false;
       let toastTimer = null;
       let bridgeFrame = null;
       let bridgeWindow = null;
@@ -534,7 +549,33 @@
       function render() {
         renderCalendar();
         renderEditor();
+        renderReminderSettings();
         document.getElementById('medication-days').textContent = state.medicationDays;
+      }
+
+      function initializeReminderHourOptions() {
+        const hourSelect = document.getElementById('reminder-hour');
+        for (let hour = 0; hour < 24; hour += 1) {
+          const option = document.createElement('option');
+          option.value = String(hour);
+          option.textContent = pad(hour) + ':00';
+          hourSelect.appendChild(option);
+        }
+      }
+
+      function renderReminderSettings() {
+        const enabledInput = document.getElementById('reminder-enabled');
+        const hourSelect = document.getElementById('reminder-hour');
+        if (!reminderSettingsDirty) {
+          enabledInput.checked = state.reminder.enabled;
+          hourSelect.value = String(state.reminder.hour);
+        }
+        enabledInput.disabled = isSaving;
+        hourSelect.disabled = isSaving;
+        document.getElementById('save-reminder-settings').disabled = isSaving;
+        document.getElementById('reminder-status').textContent = state.reminder.enabled
+          ? '設定中: 毎日 ' + pad(state.reminder.hour) + ':00 頃（Apps Scriptの実行時刻には前後約15分の幅があります）'
+          : '現在、リマインダーは無効です。';
       }
 
       function renderCalendar() {
@@ -696,6 +737,45 @@
           renderCalendar();
         }
       });
+
+      document.getElementById('reminder-enabled').addEventListener('change', function () {
+        reminderSettingsDirty = true;
+      });
+      document.getElementById('reminder-hour').addEventListener('change', function () {
+        reminderSettingsDirty = true;
+      });
+      document.getElementById('save-reminder-settings').addEventListener('click', saveReminderSettings);
+
+      async function saveReminderSettings() {
+        if (isSaving) return;
+        const enabled = document.getElementById('reminder-enabled').checked;
+        const hour = Number(document.getElementById('reminder-hour').value);
+        isSaving = true;
+        render();
+        showToast('リマインダー設定を保存しています…', false, true);
+        try {
+          state = await callServer(
+            'saveReminderSettings',
+            await getIdToken(),
+            enabled,
+            hour
+          );
+          reminderSettingsDirty = false;
+          render();
+          showToast(
+            enabled
+              ? '毎日 ' + pad(hour) + ':00 頃のLINE通知を設定しました。'
+              : 'LINEリマインダーを停止しました。',
+            false,
+            false
+          );
+        } catch (error) {
+          showToast(error.message, true, false);
+        } finally {
+          isSaving = false;
+          render();
+        }
+      }
       async function saveDayRecord(date, record, successMessage) {
         if (isSaving) return;
         isSaving = true;
@@ -920,6 +1000,7 @@
         answerRestPrompt(false);
       });
 
+      initializeReminderHourOptions();
       start().catch(function (error) {
         showMessage(error.message, true);
       });
