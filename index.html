@@ -14,7 +14,7 @@
         background: #f5f6fa;
       }
       * { box-sizing: border-box; }
-      body { margin: 0; padding: 20px 14px 36px; }
+      body { margin: 0; padding: 20px 14px calc(96px + env(safe-area-inset-bottom, 0px)); }
       main { width: min(100%, 560px); margin: 0 auto; }
       h1 { margin: 0; font-size: 1.35rem; }
       .card {
@@ -85,6 +85,42 @@
       .hint, #message { color: #686d7c; font-size: .88rem; line-height: 1.5; }
       #message { min-height: 1.5em; margin: 12px 2px 0; }
       #message.error { color: #b42318; }
+      .toast {
+        position: fixed;
+        z-index: 20;
+        right: 12px;
+        bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+        left: 12px;
+        display: flex;
+        width: min(calc(100% - 24px), 560px);
+        align-items: center;
+        gap: 11px;
+        margin: 0 auto;
+        padding: 14px 16px;
+        border-radius: 13px;
+        background: #303746;
+        box-shadow: 0 6px 22px #151b2c55;
+        color: #fff;
+        font-size: .9rem;
+        line-height: 1.4;
+        pointer-events: none;
+      }
+      .toast[hidden] { display: none; }
+      .toast.error { background: #9f2d25; }
+      .toast-icon {
+        display: none;
+        width: 18px;
+        height: 18px;
+        flex: 0 0 18px;
+        border: 2px solid #ffffff66;
+        border-radius: 50%;
+      }
+      .toast.loading .toast-icon {
+        display: block;
+        border-top-color: #fff;
+        animation: toast-spin .8s linear infinite;
+      }
+      @keyframes toast-spin { to { transform: rotate(360deg); } }
       .setup-id { overflow-wrap: anywhere; padding: 10px; background: #f5f6fa; border-radius: 8px; }
       dialog {
         width: min(calc(100% - 32px), 440px);
@@ -164,6 +200,10 @@
         </div>
       </dialog>
     </main>
+    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden>
+      <span class="toast-icon" aria-hidden="true"></span>
+      <span id="toast-text"></span>
+    </div>
     <script>
       const APP_CONFIG = window.APP_CONFIG || {};
       const GAS_BRIDGE_ORIGINS = new Set([
@@ -184,6 +224,7 @@
       let selectedDate = '';
       let displayedMonth = null;
       let isSaving = false;
+      let toastTimer = null;
       let bridgeFrame = null;
       let bridgeWindow = null;
       let bridgeReadyPromise = null;
@@ -202,6 +243,24 @@
         const message = document.getElementById('message');
         message.textContent = text;
         message.classList.toggle('error', Boolean(isError));
+      }
+
+      function showToast(text, isError, isLoading) {
+        const toast = document.getElementById('toast');
+        const toastText = document.getElementById('toast-text');
+        clearTimeout(toastTimer);
+        toastTimer = null;
+        toast.hidden = !text;
+        toast.classList.toggle('error', Boolean(isError));
+        toast.classList.toggle('loading', Boolean(isLoading));
+        toast.setAttribute('role', isError ? 'alert' : 'status');
+        toast.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+        toastText.textContent = text;
+        if (text && !isError && !isLoading) {
+          toastTimer = setTimeout(function () {
+            toast.hidden = true;
+          }, 3500);
+        }
       }
 
       function callServer(method, ...args) {
@@ -642,7 +701,7 @@
         isSaving = true;
         selectedDate = date;
         render();
-        showMessage('保存しています…', false);
+        showToast('保存しています…', false, true);
         try {
           state = await callServer(
             'saveDailyRecord',
@@ -653,10 +712,10 @@
             record.restOverride
           );
           render();
-          showMessage(successMessage, false);
+          showToast(successMessage, false, false);
           showRestPromptIfNeeded();
         } catch (error) {
-          showMessage(error.message, true);
+          showToast(error.message, true, false);
         } finally {
           isSaving = false;
           render();
@@ -714,16 +773,16 @@
 
         isSaving = true;
         render();
-        showMessage('今日から4日間の休薬を登録しています…', false);
+        showToast('今日から4日間の休薬を登録しています…', false, true);
         try {
           state = await callServer(
             'startRestPeriodToday', await getIdToken()
           );
           selectedDate = state.today;
           render();
-          showMessage('今日から4日間を休薬として登録しました。', false);
+          showToast('今日から4日間を休薬として登録しました。', false, false);
         } catch (error) {
-          showMessage(error.message, true);
+          showToast(error.message, true, false);
         } finally {
           isSaving = false;
           render();
@@ -735,22 +794,22 @@
         const startDateInput = document.getElementById('new-rest-start-date');
         const startDate = startDateInput.value;
         if (!startDate || startDate <= state.today) {
-          showMessage('新しい休薬予定の開始日は明日以降にしてください。', true);
+          showToast('新しい休薬予定の開始日は明日以降にしてください。', true, false);
           return;
         }
 
         isSaving = true;
         render();
-        showMessage('休薬予定を登録しています…', false);
+        showToast('休薬予定を登録しています…', false, true);
         try {
           state = await callServer(
             'createRestPeriod', await getIdToken(), startDate
           );
           startDateInput.value = '';
           render();
-          showMessage('4日間の休薬予定を登録しました。', false);
+          showToast('4日間の休薬予定を登録しました。', false, false);
         } catch (error) {
-          showMessage(error.message, true);
+          showToast(error.message, true, false);
         } finally {
           isSaving = false;
           render();
@@ -761,13 +820,13 @@
         if (isSaving) return;
         const period = getEditableRestPeriod();
         if (!period) {
-          showMessage('変更できる休薬予定がありません。画面を再読み込みしてください。', true);
+          showToast('変更できる休薬予定がありません。画面を再読み込みしてください。', true, false);
           return;
         }
         const startDateInput = document.getElementById('rest-start-date');
         const newStartDate = startDateInput.value;
         if (!cancel && (!newStartDate || newStartDate < state.today)) {
-          showMessage('開始日は今日以降の日付を選択してください。', true);
+          showToast('開始日は今日以降の日付を選択してください。', true, false);
           return;
         }
         if (cancel && !window.confirm(
@@ -778,7 +837,11 @@
 
         isSaving = true;
         render();
-        showMessage(cancel ? '休薬予定を取り消しています…' : '休薬予定を変更しています…', false);
+        showToast(
+          cancel ? '休薬予定を取り消しています…' : '休薬予定を変更しています…',
+          false,
+          true
+        );
         try {
           state = await callServer(
             cancel ? 'cancelRestPeriod' : 'updateRestPeriod',
@@ -787,9 +850,13 @@
             ...(cancel ? [] : [newStartDate])
           );
           render();
-          showMessage(cancel ? '4日間の休薬予定を取り消しました。' : '休薬予定を変更しました。', false);
+          showToast(
+            cancel ? '4日間の休薬予定を取り消しました。' : '休薬予定を変更しました。',
+            false,
+            false
+          );
         } catch (error) {
-          showMessage(error.message, true);
+          showToast(error.message, true, false);
         } finally {
           isSaving = false;
           render();
@@ -812,6 +879,7 @@
         const noButton = document.getElementById('rest-no');
         yesButton.disabled = true;
         noButton.disabled = true;
+        showToast('休薬の回答を保存しています…', false, true);
         try {
           const response = await callServer(
             'respondToRestPrompt', await getIdToken(), episodeStart, accepted
@@ -826,9 +894,9 @@
             : (response.accepted
               ? '明日から4日間を休薬期間として記録しました。'
               : '今回は休薬期間を記録しませんでした。');
-          showMessage(message, false);
+          showToast(message, false, false);
         } catch (error) {
-          showMessage(error.message, true);
+          showToast(error.message, true, false);
         } finally {
           isRespondingToRestPrompt = false;
           yesButton.disabled = false;
